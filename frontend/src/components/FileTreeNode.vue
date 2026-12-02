@@ -1,0 +1,117 @@
+<template>
+  <div>
+    <div class="file-row" :class="{ open: isOpen }" @click="toggle">
+      <span class="fi">{{ node.d ? (isOpen ? '▾' : '▸') : '' }}</span>
+      <span class="ficon">{{ icon }}</span>
+      <span class="fname">{{ node.n }}</span>
+    </div>
+    <div v-if="node.d && isOpen" class="file-children">
+      <div v-if="loading" class="file-loading">加载中…</div>
+      <FileTreeNode
+        v-for="child in node.children"
+        :key="child.n"
+        :node="child"
+        :parent-path="fullPath"
+      />
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed } from 'vue';
+import type { FileNode } from '../types/pywebview';
+import { useAppStore } from '../stores/appStore';
+import { extIcon } from '../utils/fileIcon';
+
+const props = defineProps<{
+  node: FileNode;
+  parentPath?: string;
+}>();
+
+const store = useAppStore();
+const isOpen = ref(false);
+const loading = ref(false);
+const loaded = ref(false);
+
+// FileNode 本身只带文件名(n)，需要沿递归路径拼接出完整路径供预览接口使用
+const fullPath = computed(() => {
+  return props.parentPath ? props.parentPath + '\\' + props.node.n : props.node.n;
+});
+
+const icon = computed(() => {
+  if (props.node.d) return isOpen.value ? '📂' : '📁';
+  return extIcon(props.node.n);
+});
+
+async function toggle() {
+  if (!props.node.d) {
+    store.openFilePreview(fullPath.value);
+    return;
+  }
+  isOpen.value = !isOpen.value;
+  // 初始文件树有深度上限，超出层级的目录没有预载 children；
+  // 展开这类目录时按需向后端取下一层，任意层级都能展开。
+  // 空目录 children 同样缺省，取回空数组后用 loaded 标记避免重复请求。
+  if (isOpen.value && !loaded.value && !loading.value && props.node.children === undefined) {
+    loading.value = true;
+    try {
+      const api = (window as any).pywebview?.api;
+      const res = await api?.get_dir_children(fullPath.value);
+      props.node.children = (res && res.children) || [];
+    } catch {
+      props.node.children = [];
+    } finally {
+      loading.value = false;
+      loaded.value = true;
+    }
+  }
+}
+</script>
+
+<style scoped>
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  padding-right: 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  /* 行宽跟随内容（深层缩进 + 全名），超出由面板底部横向滚动条查看；
+     min-width 保证浅层行的悬停底色仍铺满面板 */
+  width: max-content;
+  min-width: 100%;
+}
+.file-row:hover {
+  background: var(--bg2);
+  color: var(--text);
+}
+.file-row .fi {
+  width: 15px;
+  text-align: center;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.file-row .ficon {
+  width: 18px;
+  text-align: center;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.file-row .fname {
+  /* 完整文件名不截断，超出部分用横向滚动条查看 */
+  white-space: nowrap;
+}
+.file-children {
+  margin-left: 16px;
+  border-left: 1px solid var(--border);
+  padding-left: 6px;
+}
+.file-loading {
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+</style>

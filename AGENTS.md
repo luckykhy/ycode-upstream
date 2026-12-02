@@ -1,0 +1,77 @@
+# Y-CODE CLI Development Guidelines
+
+This file outlines the standard commands, code styles, and guidelines for developing and maintaining the Y-CODE CLI project.
+
+## 🌿 Git Workflow
+
+- 日常代码拉取与提交只在 `dev` 分支进行。
+- 合并到其他分支（如 `master`）必须由用户明确要求后才执行，不要主动合并。
+
+## 🛠️ Build & Run Commands
+
+### Run Application
+```bash
+# Run using default python (venv should be activated)
+python main.py
+
+# Run explicitly with venv python on Windows
+venv\Scripts\python main.py
+```
+
+### Validate Syntax (Compile Check)
+```bash
+venv\Scripts\python -m py_compile main.py core/llm.py core/memory.py core/memory_compressor.py core/themes.py
+```
+
+---
+
+## 🔌 Plugin Architecture
+
+ycode 支持进程内插件扩展工具能力，无需修改核心调度逻辑。
+
+### Plugin Layout
+```
+plugins/<plugin_name>/          # 内置插件（随仓库发布）
+  plugin.json                   # {"name","version","description","entry","enabled"}
+  plugin.py                     # 必须暴露 register(registry) 函数
+~/.ycode/plugins/<plugin_name>/ # 用户级插件（同名覆盖内置）
+```
+
+- 加载器：`core/plugin_loader.py`，由 `core/tool_registry.py:build_default_registry()` 末尾自动调用。
+- 插件扫描结果（含禁用/失败/被覆盖）由 `plugin_loader.get_plugin_infos()` 提供，TUI 内用 `/plugins` 命令查看。
+- 单插件异常只记录日志并跳过，绝不影响 ycode 启动。
+- 插件内兄弟模块用 `from core.plugin_loader import import_sibling; m = import_sibling(__file__, "module")` 加载。
+- 插件工具通过 `ToolSpec` 元数据自动获得权限拦截、schema 参数过滤与结果截断。
+
+---
+
+## 🗄️ 上下文缓存架构（DeepSeek 前缀缓存）
+
+- `core/tool_result_maintenance.py`：工具结果 Snip/Elide 纯函数层，marker 幂等，
+  每条消息字节最多改写两次（snip 一次 + elide 升级一次），改写后永久冻结。
+- `core/memory.py:maintain_tool_results`：DB 层维护入口，尾部 8000 估算 token 保护区不改写；
+  `_fold_stale_media_locked` 在含媒体新消息入库的同一事务内折叠旧媒体。
+- `core/agent_service.py`：四级水位线（0.60 snip / 0.80 elide / 0.95 LLM 摘要），
+  触发判断优先用上一轮真实 API 用量基线，本地估算只作兜底与改写后的复算。
+- `core/agent_service.py:build_stable_system_message`：稳定前缀 = 基础提示词 + 决策策略 +
+  通用编码规范 + 长期记忆 + 技能目录 + 子代理清单（跨轮不变内容全并入此处，~6.5K tokens，
+  撑满 DeepSeek 2048 整数倍缓存块）。铁律：跨轮不变的静态内容必须进稳定前缀，
+  不能放动态运行上下文块（`build_dynamic_prompt` 只承载模型/权限/目录/计划等可变字段），
+  否则前缀漂移导致缓存整体失效。
+- `core/llm.py`：`_RepeatCallGuard` 抑制同签名成功 ≥2 次的重复工具调用；
+  DeepSeek thinking 路由为带 tool_calls 的 assistant 回补空 `reasoning_content` key。
+- `core/cache_keepalive.py`：前缀缓存保活默认 120 秒（0 关闭，最小 60），仅 DeepSeek/Kimi 路由生效。
+- 铁律：请求路径绝不改写历史中间字节；任何历史改写必须一次性、幂等、DB 层完成。
+- 回归守卫：`tests/test_prompt_byte_stability.py`（system prompt / tools schema 字节稳定性）。
+
+---
+
+## 🎨 Code Style & Quality Guidelines
+
+1. **Terminal Output Constraints**:
+   - Since the TUI terminal interface prints raw text without a Markdown renderer, **never** output markdown formatting such as `**` (bold) or `*` (italic) around words. Use clean indentations, capitalization, or extra spacing to highlight text.
+2. **Concurrency and UI Thread-safety**:
+   - Any background worker threads or asynchronous helper threads **must not** directly touch global layout variables, call `print_formatted_text`, or run `app.invalidate()`.
+   - Always route UI updates back to the main prompt_toolkit thread loop using `app_instance.loop.call_soon_threadsafe(callback)`.
+3. **Database Transactions**:
+   - Ensure you commit all SQLite operations using `conn.commit()` at the end of functions to prevent thread blockages or data loss.
